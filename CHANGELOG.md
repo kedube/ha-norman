@@ -5,7 +5,7 @@ Notable changes for each tagged release. Versions correspond to git tags and to 
 **Unreleased** as part of each change; the release workflow rotates that section into a
 version heading and publishes it as the release's Highlights.
 
-## Unreleased
+## 1.01 — 2026-12-01
 
 - **A Shutter's whole turn is verified.** On PerfectTilt shutters
   ([#7](https://github.com/kedube/ha-norman/issues/7)), 1.00's tilt of 100 turns the louvers
