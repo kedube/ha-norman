@@ -219,7 +219,8 @@ if (mode === "panel") {
   }
   // ...and for the forecast beside the weather, where there is one to come.
   const forecastShows = () => card.shadowRoot.querySelector(".hours:not([hidden])");
-  const forecastDue = viewConfig.view && weather !== "none" && forecastType !== "none";
+  // None comes with the weather turned off: the card builds no forecast to wait for.
+  const forecastDue = viewConfig.view && !viewConfig.hide_weather && weather !== "none" && forecastType !== "none";
   for (let i = 0; forecastDue && i < 100 && !forecastShows(); i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
