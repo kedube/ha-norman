@@ -817,3 +817,78 @@ async def test_a_preset_stopped_while_it_waits_its_turn_is_not_watched(
 
     assert [call.get("Switch") for call in fake_hub.control_calls if "Switch" in call] == []
     assert UID_LIVING not in coordinator._move_watchers
+
+
+async def test_a_preset_refused_as_busy_is_sent_again(
+    hass: HomeAssistant, init_integration: MockConfigEntry, fake_hub: FakeHub
+) -> None:
+    """A preset moves the blind, so Error 2 is waited out as it is for a move, then watched."""
+    coordinator: NormanCoordinator = init_integration.runtime_data
+    fake_hub.control_responses = [{"Error": 2}, {"Error": 0}]
+    with patch("custom_components.norman.api.HUB_BUSY_RETRY_DELAY", 0):
+        await _press(hass, UID_LIVING, "best_privacy")
+
+    assert len(_switches(fake_hub, UID_LIVING)) == 2
+    assert UID_LIVING in coordinator._move_watchers
+    coordinator.async_cancel_move_watch(UID_LIVING)
+
+
+async def test_a_preset_refused_as_busy_is_not_retried_once_its_blind_is_taken_over(
+    hass: HomeAssistant, init_integration: MockConfigEntry, fake_hub: FakeHub
+) -> None:
+    """A stop while the hub is waited out drops the retry: sent, it would undo the stop."""
+    coordinator: NormanCoordinator = init_integration.runtime_data
+    orig = fake_hub._control
+    fake_hub.control_responses = [{"Error": 2}]
+
+    async def _stopped_while_busy(method, url, data):  # noqa: ANN001
+        body = json.loads(data) if isinstance(data, str | bytes) else data
+        if "Switch" in body:
+            coordinator.async_supersede([UID_LIVING])
+        return await orig(method, url, data)
+
+    with (
+        patch.object(fake_hub, "_control", _stopped_while_busy),
+        patch("custom_components.norman.api.HUB_BUSY_RETRY_DELAY", 0),
+    ):
+        fake_hub.mock.clear_requests()
+        fake_hub._register()
+        await _press(hass, UID_LIVING, "best_privacy")
+
+    assert len(_switches(fake_hub, UID_LIVING)) == 1
+    assert UID_LIVING not in coordinator._move_watchers
+
+
+async def test_a_hub_wide_preset_refused_as_busy_is_sent_again(
+    hass: HomeAssistant, init_integration: MockConfigEntry, fake_hub: FakeHub
+) -> None:
+    """The All Rooms preset is retried in one request, not broken up blind by blind."""
+    coordinator: NormanCoordinator = init_integration.runtime_data
+    fake_hub.control_responses = [{"Error": 2}, {"Error": 0}]
+    with patch("custom_components.norman.api.HUB_BUSY_RETRY_DELAY", 0):
+        await hass.services.async_call(
+            BUTTON_DOMAIN,
+            SERVICE_PRESS,
+            {ATTR_ENTITY_ID: _hub_button(hass, init_integration, "all_best_privacy").entity_id},
+            blocking=True,
+        )
+
+    switches = [call for call in fake_hub.control_calls if "Switch" in call]
+    assert len(switches) == 2
+    assert all("RoomID" not in call and "PeripheralUID" not in call for call in switches)
+    coordinator.async_supersede()
+
+
+async def test_a_jog_refused_as_busy_is_not_sent_again(
+    hass: HomeAssistant, init_integration: MockConfigEntry, fake_hub: FakeHub
+) -> None:
+    """A jog seconds late would nudge the blind after nobody is asking: the error is shown."""
+    fake_hub.control_response = {"Error": 2}
+    with (
+        patch("custom_components.norman.api.HUB_BUSY_RETRY_DELAY", 0),
+        pytest.raises(HomeAssistantError),
+    ):
+        await _press(hass, UID_LIVING, "jog_up")
+
+    jogs = [call for call in fake_hub.control_calls if "MotorFineTuneToUp" in call]
+    assert len(jogs) == 1

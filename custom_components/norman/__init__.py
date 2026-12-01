@@ -127,8 +127,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: NormanConfigEntry) -> bo
         hass, coordinator.listen_notifications(), "norman-notification-listener"
     )
 
-    # A changed poll or wake interval is applied by reloading: both are read from the
-    # options at construction / setup.
+    # Every option applies live; a changed address reloads the entry (_async_entry_updated).
     entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
     # Options saved while the hub was being set up found no listener to apply them.
     coordinator.api.control_interval = norman_coordinator._control_interval(entry)

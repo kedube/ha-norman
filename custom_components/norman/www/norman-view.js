@@ -42,6 +42,13 @@ const FIELD_DEG = 60;
 const VIEW_AZIMUTH = 252;
 // How long one photograph takes to fade into the next, in seconds.
 const FADE_S = 1.8;
+// The shaders' time wraps this often, in seconds, to stay small enough for their arithmetic,
+// and the frame from before the wrap fades out over the next few, so nothing jumps.
+const TIME_WRAP_S = 4096;
+const TIME_WRAP_FADE_S = 3;
+// The drawing canvas gives memory back once it has been more than twice the area its windows
+// need for this many seconds; sooner, it would be made again with every scroll.
+const CANVAS_SHRINK_S = 5;
 // The strip of each photograph that ships is two wide by one high (scripts/build_view.py).
 const STRIP_SHAPE = 2;
 // The moon's radius, in widths of the whole photograph: larger than the real one, which would
@@ -271,12 +278,15 @@ uniform vec4 uFxA, uFxB;              // twinkling, fog, storm, shape (width / h
 uniform vec4 uMoonA, uMoonB;          // the moon: where, radius (widths), brightness
 uniform vec4 uGlareA, uGlareB;        // the sun just above the picture: where along the top, strength
 uniform vec3 uMoonLit;
-uniform float uMix, uTime, uDim, uDpr, uStars;
+uniform float uMix, uTime, uWrap, uDim, uDpr, uStars;
 uniform vec2 uView;
 uniform vec4 uAir;                    // rain, snow, lightning now, splashes
 uniform vec3 uAmb;                    // the light that rain and snow catch
 uniform vec4 uMet[6]; uniform int uMetN;
 const vec3 LUMA = vec3(.2126, .7152, .0722);
+// The time each frame is drawn at, in seconds: uTime, kept small for the arithmetic, or just
+// after it wraps, the time before the wrap (main).
+float T;
 
 float hash11(float n) { return fract(sin(n) * 43758.5453123); }
 vec2 hash22(vec2 p) {
@@ -309,7 +319,7 @@ vec3 scene(sampler2D img, sampler2D msk, vec4 rect, vec4 tex, vec4 sky, vec4 wat
   vec3 cs = c, cw = c;
   if (m.r > .004 && sky.z > 0.) {            // clouds and fog: slower at the horizon than overhead
     float k = m.r * mix(.35, 1., clamp(abs(sky.w - uv.y) * 2.4, 0., 1.));
-    cs = flow(img, tuv, sky.xy * vec2(1., asp) * sky.z * k / tex.zw, uTime / sky.z + n, gx, gy);
+    cs = flow(img, tuv, sky.xy * vec2(1., asp) * sky.z * k / tex.zw, T / sky.z + n, gx, gy);
   }
   if (fall.x > 0.) {                         // rain that is in the picture, falling
     vec2 e = smoothstep(vec2(0.), vec2(fall.w), uv - fallRect.xy) *
@@ -318,18 +328,18 @@ vec3 scene(sampler2D img, sampler2D msk, vec4 rect, vec4 tex, vec4 sky, vec4 wat
     // One timing for the whole curtain: it slides down along its own streaks, so the blend never shows.
     if (fw > .004) {
       cs = mix(cs, flow(img, tuv, vec2(fall.z, 1.) * fall.x * vec2(1., asp) * fall.y / tex.zw,
-                        uTime / fall.y, gx, gy), fw);
+                        T / fall.y, gx, gy), fw);
     }
   }
   if (m.g > .004 && wat.z > 0.) {            // water: more the nearer it is
     float k = m.g * mix(.3, 1., clamp((uv.y - wat.w) / max(1. - wat.w, .08), 0., 1.));
-    cw = flow(img, tuv, wat.xy * vec2(1., asp) * wat.z * k / tex.zw, uTime / wat.z + n * 2.3, gx, gy);
+    cw = flow(img, tuv, wat.xy * vec2(1., asp) * wat.z * k / tex.zw, T / wat.z + n * 2.3, gx, gy);
   }
   c = m.g > m.r ? cw : cs;
   if (uAir.w > 0. && m.g > .2) {             // rain pitting the water
     float d = clamp((uv.y - wat.w) / max(1. - wat.w, .08), 0., 1.);
     vec2 g = vec2(uv.x * 120. / (.35 + d), pow(d, .6) * 24.);
-    vec2 r = hash22(floor(g) + floor(uTime * 11.) * 17.);
+    vec2 r = hash22(floor(g) + floor(T * 11.) * 17.);
     c += uAmb * .45 * step(.955, r.x) * smoothstep(.24, .05, length(fract(g) - .2 - .6 * r)) *
          m.g * uAir.w * (.3 + .7 * d);
   }
@@ -337,7 +347,7 @@ vec3 scene(sampler2D img, sampler2D msk, vec4 rect, vec4 tex, vec4 sky, vec4 wat
     float star = smoothstep(.035, .15, dot(c, LUMA) - dot(textureLod(img, tuv, 1.8).rgb, LUMA)) * m.b;
     vec2 h = hash22(floor(uv * vec2(720., 720. / asp)));
     float tw = 1. + (.24 + .3 * clamp(uv.y / max(sky.w, .01), 0., 1.)) *
-               sin(uTime * (1.4 + 3.2 * h.x) + 6.283 * h.y);
+               sin(T * (1.4 + 3.2 * h.x) + 6.283 * h.y);
     c *= mix(1., tw, star * fx.x);
   }
   if (fx.z > 0.) {                           // lightning: the picture holds the flash; between flashes it is dark
@@ -348,8 +358,8 @@ vec3 scene(sampler2D img, sampler2D msk, vec4 rect, vec4 tex, vec4 sky, vec4 wat
   }
   if (fx.y > 0.) {                           // fog: veils of the picture's own haze, drifting through
     vec3 haze = textureLod(img, tuv, 4.8).rgb;
-    float w1 = texture(uNoise, uv * vec2(.9, 1.6 / asp) + vec2(uTime * .011, uTime * .002)).g;
-    float w2 = texture(uNoise, uv * vec2(2.1, 3.4 / asp) + vec2(-uTime * .017, uTime * .004)).b;
+    float w1 = texture(uNoise, uv * vec2(.9, 1.6 / asp) + vec2(T * .011, T * .002)).g;
+    float w2 = texture(uNoise, uv * vec2(2.1, 3.4 / asp) + vec2(-T * .017, T * .004)).b;
     float w = w1 * .62 + w2 * .38;
     c = mix(c, haze, smoothstep(.4, .74, w) * fx.y) * (1. + (w - .5) * .16 * fx.y);
   }
@@ -400,7 +410,7 @@ vec3 scene(sampler2D img, sampler2D msk, vec4 rect, vec4 tex, vec4 sky, vec4 wat
    column at its own pace. */
 float rainLayer(vec2 p, float H, float cw, float len, float speed, float wid, float lean, float seed, float dens) {
   float x = p.x + p.y * lean, c = floor(x / cw), h = hash11(c * 12.9898 + seed);
-  float Y = (p.y / H - uTime * speed * (.8 + .4 * h)) / (len * 5.) + h * 13.7, r = floor(Y);
+  float Y = (p.y / H - T * speed * (.8 + .4 * h)) / (len * 5.) + h * 13.7, r = floor(Y);
   vec2 q = hash22(vec2(c, r) + seed);
   if (q.x > dens) return 0.;
   float v = (Y - r - .1 - .6 * fract(q.x * 7.3)) * 5.;
@@ -410,17 +420,17 @@ float rainLayer(vec2 p, float H, float cw, float len, float speed, float wid, fl
    carrying them all sideways. */
 float snowLayer(vec2 p, float H, float cell, float rad, float speed, float seed, float dens, float soft) {
   vec2 q = p / (cell * H);
-  q.x += (uTime * .03 + .25 * sin(uTime * .21 + seed)) / cell;
+  q.x += (T * .03 + .25 * sin(T * .21 + seed)) / cell;
   float c = floor(q.x);
-  q.y -= uTime * speed / cell * (.75 + .5 * hash11(c * 3.17 + seed)) + hash11(c + seed) * 9.;
+  q.y -= T * speed / cell * (.75 + .5 * hash11(c * 3.17 + seed)) + hash11(c + seed) * 9.;
   vec2 id = vec2(c, floor(q.y)), r = hash22(id + seed);
   if (r.x > dens) return 0.;
-  vec2 ctr = vec2(.5 + .28 * sin(uTime * (.7 + 1.3 * r.y) + r.x * 40.), .25 + .5 * r.y);
+  vec2 ctr = vec2(.5 + .28 * sin(T * (.7 + 1.3 * r.y) + r.x * 40.), .25 + .5 * r.y);
   float size = rad * (.6 + .8 * fract(r.x * 11.3));
   return smoothstep(size, size * soft, length((fract(q) - ctr) * cell * H));
 }
 
-void main() {
+vec3 frame() {
   vec3 col = scene(uImgA, uMaskA, uRectA, uTexA, uSkyA, uWatA, uFallRectA, uFallA, uFxA, uMoonA, uGlareA);
   if (uMix > 0.) {
     col = mix(col, scene(uImgB, uMaskB, uRectB, uTexB, uSkyB, uWatB, uFallRectB, uFallB, uFxB, uMoonB, uGlareB), uMix);
@@ -429,7 +439,7 @@ void main() {
   float H = uView.y, k = H / (800. * uDpr);
   if (uAir.x > 0.) {       // rain in the air, near to far: it shows against the dark and is lost against the bright
     // In a small window the strokes are finer, and fewer.
-    float lean = .07 + .03 * sin(uTime * .31), r = 0., thin = clamp(k * 2.2, .4, 1.) * uDpr;
+    float lean = .07 + .03 * sin(T * .31), r = 0., thin = clamp(k * 2.2, .4, 1.) * uDpr;
     r += rainLayer(p, H, 46. * k * uDpr, .075, 3.4, 1.5 * thin, lean, 11., .5) * .28;
     r += rainLayer(p, H, 15. * k * uDpr, .030, 1.5, 1.05 * thin, lean, 23., .6) * .34;
     if (k > .55) r += rainLayer(p, H, 6.5 * k * uDpr, .012, .6, .8 * uDpr, lean, 37., .7) * .26;
@@ -443,7 +453,18 @@ void main() {
     if (k > .55) s = max(s, snowLayer(p, H, .019, .85 * k * uDpr, .095, 41., .7, .4) * .46);
     col += (uAmb - col) * s * uAir.y;
   }
-  col = mix(col, vec3(.02, .039, .086), uDim);
+  return mix(col, vec3(.02, .039, .086), uDim);
+}
+
+void main() {
+  T = uTime;
+  vec3 col = frame();
+  // Just after the time wraps, the frame at the time it would have been fades out, so nothing
+  // that moves jumps.
+  if (uWrap > 0.) {
+    T = uTime + ${TIME_WRAP_S}.;
+    col = mix(col, frame(), uWrap);
+  }
   o = vec4(col, 1.);
 }`;
 
@@ -943,6 +964,9 @@ class Painter {
     this.kit = null;
     this.lights = null;
     this.lost = false;
+    // The canvas the windows that show need (layout), and since when it has been far larger (fit).
+    this.need = null;
+    this.roomySince = null;
     this.build();
     canvas.addEventListener("webglcontextlost", (event) => {
       // Asking for it back; until then the windows show the photograph still (LivingView).
@@ -950,12 +974,13 @@ class Painter {
       this.lost = true;
     });
     canvas.addEventListener("webglcontextrestored", () => {
-      const showing = this.current;
+      // The scene asked for last: one asked for while the context was lost could not load then.
+      const key = this.wanted ?? this.current?.key;
       this.cache.clear();
       this.current = this.incoming = this.queued = null;
       this.build();
       this.lost = false;
-      if (showing) this.show(showing.key, true);
+      if (key) this.show(key, true).catch(() => {});
     });
   }
 
@@ -1157,8 +1182,9 @@ class Painter {
   }
 
   /**
-   * Size the canvas: a place for each window that shows, in rows. It only ever grows, so
-   * scrolling does not keep reallocating it.
+   * Size the canvas: a place for each window that shows, in rows. It grows at once, and gives
+   * the room back only once it has been far larger than needed for a while (fit), so scrolling
+   * does not keep reallocating it.
    */
   layout(panes) {
     this.panes = panes;
@@ -1180,12 +1206,31 @@ class Painter {
       used = Math.max(used, x);
       rowHeight = Math.max(rowHeight, pane.h);
     }
-    const width = Math.max(this.canvas.width, used, 2);
-    const height = Math.max(this.canvas.height, y + rowHeight, 2);
+    this.need = [Math.max(used, 2), Math.max(y + rowHeight, 2)];
+    const width = Math.max(this.canvas.width, this.need[0]);
+    const height = Math.max(this.canvas.height, this.need[1]);
     if (this.canvas.width !== width || this.canvas.height !== height) {
       this.canvas.width = width;
       this.canvas.height = height;
     }
+  }
+
+  /**
+   * Shrink the canvas to what the windows that show need, once it has been more than twice that
+   * for CANVAS_SHRINK_S: a canvas sized for every window in a large house holds a great deal of
+   * a phone's graphics memory.
+   */
+  fit(t) {
+    const [width, height] = this.need ?? [this.canvas.width, this.canvas.height];
+    if (this.canvas.width * this.canvas.height <= 2 * width * height) {
+      this.roomySince = null;
+      return;
+    }
+    this.roomySince ??= t;
+    if (t - this.roomySince < CANVAS_SHRINK_S) return;
+    this.roomySince = null;
+    this.canvas.width = width;
+    this.canvas.height = height;
   }
 
   /** The part of a scene's whole photograph a window shows. */
@@ -1253,10 +1298,13 @@ class Painter {
   render(t) {
     const { gl } = this;
     if (this.lost || !this.current) return false;
-    // Kept small enough for the shaders' arithmetic; the fade below allows for the wrap.
-    this.t = t % 4096;
+    // The sky's flights, meteors and lightning run on the whole time; the shaders get it wrapped.
+    this.t = t;
+    const shaderTime = t % TIME_WRAP_S;
+    const wrapFade = t >= TIME_WRAP_S ? 1 - smooth(0, TIME_WRAP_FADE_S, shaderTime) : 0;
+    this.fit(t);
     if (this.incoming) {
-      this.mix = this.t < this.fadeAt ? 1 : smooth(0, FADE_S, this.t - this.fadeAt);
+      this.mix = smooth(0, FADE_S, this.t - this.fadeAt);
       if (this.mix >= 1) {
         this.current = this.incoming;
         this.incoming = null;
@@ -1357,7 +1405,8 @@ class Painter {
       gl.bindTexture(gl.TEXTURE_2D, this.moon);
       gl.uniform1i(u.uMoonTex, 5);
       gl.uniform1f(u.uMix, b ? mix : 0);
-      gl.uniform1f(u.uTime, this.t);
+      gl.uniform1f(u.uTime, shaderTime);
+      gl.uniform1f(u.uWrap, wrapFade);
       gl.uniform1f(u.uDim, this.dim);
       gl.uniform1f(u.uDpr, pane.ratio);
       gl.uniform1f(u.uStars, meteorsShow ? 1 : 0);
@@ -1401,6 +1450,22 @@ const WEATHER_SEARCH_MS = 30000;
 
 const prefersReducedMotion = () =>
   typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// How far off the screen a window still counts as in sight, in CSS pixels: drawn just before it
+// scrolls into view.
+const SIGHT_MARGIN_PX = 60;
+
+/** Whether a window's box is on the screen, or within SIGHT_MARGIN_PX of it. */
+const onScreen = (box) => {
+  const [width, height] = [globalThis.innerWidth, globalThis.innerHeight];
+  if (!width || !height) return true;
+  return (
+    box.bottom > -SIGHT_MARGIN_PX &&
+    box.top < height + SIGHT_MARGIN_PX &&
+    box.right > -SIGHT_MARGIN_PX &&
+    box.left < width + SIGHT_MARGIN_PX
+  );
+};
 
 // The page behind the windows takes the colours of the photograph in them (scenes.json, top to
 // bottom): in Home Assistant's dark theme deepened toward DEEP, so that the page's words stay
@@ -1496,7 +1561,10 @@ export class LivingView {
     this._lastFrame = 0;
     this._ground = null;
     this._groundTop = 0;
+    // The birds' module, kept here once it has loaded so that every painter gets it: a painter
+    // is made again each time the panel comes back on the page.
     this._birdsAsked = false;
+    this._birdKit = null;
 
     // Two layers of the page's ground, one fading in over the other. They are the first things
     // in the stage, which is made a stacking context of its own: as they swap places by z-index
@@ -1596,10 +1664,15 @@ export class LivingView {
   setPanes(panes) {
     this._paneResize?.disconnect();
     this._paneSight?.disconnect();
+    // Whether each window is in sight, as last seen: a window the card hands over again keeps
+    // it. A new one is judged by where it is (resize) until the observer below has looked; taken
+    // as in sight, every window in the house would size the drawing canvas.
+    const watching = typeof IntersectionObserver === "function";
+    const seen = new Map(this._panes.map((pane) => [pane.canvas, pane.visible]));
     this._panes = panes.map(({ canvas, group }) => ({
       canvas,
       group: group ?? 0,
-      visible: true,
+      visible: watching ? (seen.get(canvas) ?? null) : true,
       w: 0,
       h: 0,
       ratio: 1,
@@ -1620,7 +1693,7 @@ export class LivingView {
           }
           this.resize();
         },
-        { rootMargin: "60px" },
+        { rootMargin: `${SIGHT_MARGIN_PX}px` },
       );
       for (const pane of this._panes) this._paneSight.observe(pane.canvas);
     }
@@ -1661,6 +1734,11 @@ export class LivingView {
     clearInterval(this._clock);
     if (this._frame) cancelAnimationFrame(this._frame);
     this._frame = 0;
+    this._releasePainter();
+  }
+
+  /** Let go of the painter and its drawing context, if there is one. */
+  _releasePainter() {
     if (!this._painter) return;
     this._painter.release();
     this._painter = null;
@@ -1672,6 +1750,7 @@ export class LivingView {
   /** The view is no longer wanted: stop, and take its ground out of the stage. */
   destroy() {
     this.disconnect();
+    this._releasePainter();
     this._paneResize?.disconnect();
     this._paneSight?.disconnect();
     this._listeners.clear();
@@ -1685,6 +1764,7 @@ export class LivingView {
       const box = pane.canvas.getBoundingClientRect?.();
       pane.box = box && box.width && box.height ? box : null;
       if (!pane.box) pane.slot = null;
+      else if (pane.visible === null) pane.visible = onScreen(pane.box);
       pane.ratio = ratio;
       pane.w = pane.box ? Math.max(1, Math.round(box.width * ratio)) : 0;
       pane.h = pane.box ? Math.max(1, Math.round(box.height * ratio)) : 0;
@@ -1806,10 +1886,13 @@ export class LivingView {
 
   /** Start the moving picture if it is wanted and can be had, or go back to the still one. */
   _applyMotion() {
-    if (this._wantsMotion() && !this._painter && !this._painterFailed && this.scenes) {
+    // Made only while on the page: one made before, and never connected, would hold a drawing
+    // context nothing lets go of.
+    if (this._connected && this._wantsMotion() && !this._painter && !this._painterFailed && this.scenes) {
       try {
         this._painter = new Painter(this._canvas, this.scenes);
         if (this._heaven) this._painter.heaven = this._heaven;
+        if (this._birdKit) this._painter.setBirds(this._birdKit);
         this._slow = { total: 0, frames: 0 };
         if (this._key) this._painter.show(this._key, true).catch(() => {});
         this.resize();
@@ -1883,7 +1966,10 @@ export class LivingView {
       if (scene.motion.birds?.length && !this._birdsAsked) {
         this._birdsAsked = true;
         import(new URL(`./norman-birds.js?v=${encodeURIComponent(VIEW_VERSION)}`, import.meta.url).href).then(
-          (kit) => this._painter?.setBirds(kit),
+          (kit) => {
+            this._birdKit = kit;
+            this._painter?.setBirds(kit);
+          },
           () => {},
         );
       }

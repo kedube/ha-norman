@@ -716,6 +716,46 @@ class NormanApiClient:
             still_wanted,
         )
 
+    async def async_send_blind_preset(
+        self,
+        room_id: int,
+        group_id: int,
+        fields: dict[str, Any],
+        device_id: int | None = None,
+        *,
+        still_wanted: Callable[[], bool] | None = None,
+    ) -> bool:
+        """Send one blind a preset (``Switch`` or ``Favorite``) by its room and group.
+
+        A preset moves the blind, so a busy hub is waited out as it is for a move
+        (``_async_while_busy``). False when it was dropped as no longer wanted.
+        """
+        return await self._async_while_busy(
+            lambda: self.async_send_blind_control(
+                room_id, group_id, fields, device_id, still_wanted=still_wanted
+            ),
+            f"group {group_id} in room {room_id}",
+            still_wanted,
+        )
+
+    async def async_send_room_preset(
+        self,
+        room_id: int | None,
+        fields: dict[str, Any],
+        *,
+        still_wanted: Callable[[], bool] | None = None,
+    ) -> bool:
+        """Send a preset to every blind in a room, or on the hub (``room_id`` None).
+
+        Waited out while the hub answers busy, as a room move is. False when it was dropped
+        as no longer wanted.
+        """
+        return await self._async_while_busy(
+            lambda: self.async_send_room_control(room_id, fields, still_wanted=still_wanted),
+            "every blind" if room_id is None else f"room {room_id}",
+            still_wanted,
+        )
+
     async def _async_move(
         self,
         device_id: int,
@@ -737,11 +777,14 @@ class NormanApiClient:
     ) -> bool:
         """Send a move, retrying while the hub answers busy; False if it was dropped.
 
-        A move the hub answers with ``Error 2`` is retried, ``HUB_BUSY_RETRIES`` times and
-        ``HUB_BUSY_RETRY_DELAY`` seconds apart, before the error is raised. Every move sent
-        while the hub was sweeping its blinds after a refresh answered 2, and the same moves
-        succeeded once the sweep was over (const.py, ``HUB_ERROR_BUSY``), so a wait is the
-        fix. Any other error is raised at once.
+        A move -- a position, louvers, a preset or a scene -- that the hub answers with
+        ``Error 2`` is retried, ``HUB_BUSY_RETRIES`` times and ``HUB_BUSY_RETRY_DELAY``
+        seconds apart, before the error is raised. Every move sent while the hub was sweeping
+        its blinds after a refresh answered 2, and the same moves succeeded once the sweep was
+        over (const.py, ``HUB_ERROR_BUSY``), so a wait is the fix. Any other error is raised
+        at once. A stop and a jog are not sent through here: a stop seconds late halts the
+        blind somewhere other than where it was meant to, and a jog nudges it after nobody is
+        asking any more.
 
         The hub never carried out the refused move, so one that ``still_wanted`` says has
         been overtaken during the wait -- a stop, or a newer command for the same blinds --

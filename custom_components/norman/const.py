@@ -397,8 +397,9 @@ HUB_CMD_SCENE_GROUP = "SceneGroupID"
 # sweeping its blinds after three refresh taps (a ~50 s window) answered Error 2, and the
 # identical moves a minute later answered 0. A StatusRequest sent mid-sweep still answered 0,
 # so it is not a blanket "busy" -- but it is the only code the hub has ever returned for a
-# move, and waiting cured it. A move is therefore retried a few times, spaced out, before the
-# error reaches the user. Diagnostics record every attempt.
+# move, and waiting cured it. A move -- a position, louvers, a preset or a scene -- is therefore
+# retried a few times, spaced out, before the error reaches the user. A stop or a jog is not:
+# seconds late, either acts after the moment has passed. Diagnostics record every attempt.
 HUB_ERROR_BUSY = 2
 HUB_BUSY_RETRIES = 3
 HUB_BUSY_RETRY_DELAY = 5.0

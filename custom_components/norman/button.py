@@ -527,31 +527,28 @@ class NormanButton(NormanEntity, ButtonEntity):
             if serial is None
             else functools.partial(self.coordinator.holds, self._device_id, serial)
         )
-        send: Callable[[], Awaitable[dict[str, Any] | None]]
-        if address is not None:
-            send = functools.partial(
-                self.coordinator.api.async_send_blind_control,
-                *address,
-                fields,
-                self._device_id,
-                still_wanted=still_wanted,
-            )
-        else:
-            send = functools.partial(
-                self.coordinator.api.async_send_control,
-                self._device_id,
-                fields,
-                still_wanted=still_wanted,
-            )
         try:
-            reply = await send()
-            # The addressed verbs (Best Privacy, Best View, Favorite) send the blind to a
-            # stored position, and the hub acks a command it never delivers, so the move is
-            # supervised the way a position move is (coordinator.async_watch_preset). The
-            # rest -- jog, calibration, find top, status -- either do not move the blind or
-            # run the motor without a target, so there is no target to chase.
-            if description.addressed and reply is not None:
-                self.coordinator.async_watch_preset(self._device_id, send, serial)
+            if address is not None:
+                # The addressed verbs (Best Privacy, Best View, Favorite) send the blind to a
+                # stored position: a busy hub is waited out as it is for a move, and since the
+                # hub acks a command it never delivers, the move is supervised the way a
+                # position move is (coordinator.async_watch_preset).
+                send = functools.partial(
+                    self.coordinator.api.async_send_blind_preset,
+                    *address,
+                    fields,
+                    self._device_id,
+                    still_wanted=still_wanted,
+                )
+                if await send():
+                    self.coordinator.async_watch_preset(self._device_id, send, serial)
+            else:
+                # The rest -- jog, calibration, find top, status -- either do not move the
+                # blind or run the motor without a target, so there is no target to chase, and
+                # none is worth sending again seconds later.
+                await self.coordinator.api.async_send_control(
+                    self._device_id, fields, still_wanted=still_wanted
+                )
         except (NormanApiError, NormanConnectionError) as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,

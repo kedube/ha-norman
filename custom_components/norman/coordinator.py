@@ -582,10 +582,9 @@ class NormanCoordinator(DataUpdateCoordinator[NormanDevices], MoveTracker):
         """
         serial = self.async_supersede_room(room_id, aimed=True)
         blinds = self.blinds_in(room_id)
-        reply = await self.api.async_send_room_control(
+        if not await self.api.async_send_room_preset(
             room_id, fields, still_wanted=self._still_holds(blinds, serial)
-        )
-        if reply is None:
+        ):
             await self._async_preset_each(blinds, fields, serial)
             return
         # Every watch needs the targets the hub recorded on accepting the command, and one
@@ -599,7 +598,7 @@ class NormanCoordinator(DataUpdateCoordinator[NormanDevices], MoveTracker):
             if device.room_id is None or device.group_id is None:
                 continue
             resend = functools.partial(
-                self.api.async_send_blind_control,
+                self.api.async_send_blind_preset,
                 device.room_id,
                 device.group_id,
                 fields,
@@ -615,14 +614,14 @@ class NormanCoordinator(DataUpdateCoordinator[NormanDevices], MoveTracker):
             if device.room_id is None or device.group_id is None:
                 continue
             send = functools.partial(
-                self.api.async_send_blind_control,
+                self.api.async_send_blind_preset,
                 device.room_id,
                 device.group_id,
                 fields,
                 device_id,
                 still_wanted=functools.partial(self.holds, device_id, serial),
             )
-            if await send() is not None:
+            if await send():
                 self.async_watch_preset(device_id, send, serial)
 
     async def async_run_scene(self, scene: NormanScene) -> None:
@@ -726,6 +725,10 @@ class NormanCoordinator(DataUpdateCoordinator[NormanDevices], MoveTracker):
         # have outdated; and read the scenes again if it has.
         await self._async_watch_read()
         for device_id, rails in list(moves.items()):
+            if not self.holds(device_id, serials[device_id]):
+                # A stop or a newer command took the blind over during the read: it is that
+                # command's now, and taking it back would undo it.
+                continue
             recorded = self._hub_target(device_id)
             if recorded is None or recorded == before[device_id]:
                 continue
@@ -833,13 +836,11 @@ class NormanCoordinator(DataUpdateCoordinator[NormanDevices], MoveTracker):
                 await asyncio.sleep(RECONNECT_INTERVAL)
             except Exception:  # noqa: BLE001 - the listener must outlive any single failure
                 self._async_set_push_connected(False)
-                # A poll, if one is set, would keep state moving, but at a fraction of the
-                # push path's responsiveness, and none is set by default. Letting an
-                # unexpected error escape the loop would leave the integration loaded and
-                # apparently healthy while every change made at a remote or in the app went
-                # unnoticed -- a far worse failure than a logged exception and a retry. The
-                # refresh inside the try above reaches the device registry, so this is not
-                # merely theoretical.
+                # Nothing polls the hub, so letting an unexpected error escape the loop would
+                # leave the integration loaded and apparently healthy while every change made
+                # at a remote or in the app went unnoticed -- a far worse failure than a
+                # logged exception and a retry. The refresh inside the try above reaches the
+                # device registry, so this is not merely theoretical.
                 _LOGGER.exception(
                     "Unexpected error in the Norman notification listener; retrying in %s seconds",
                     RECONNECT_INTERVAL,

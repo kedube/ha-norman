@@ -671,7 +671,10 @@ refresh taps (21:59:02–21:59:42, twelve commands to eleven blinds) answered
 `{"Error": 2}` with the fields echoed, and the same commands a minute later answered `0`. A
 `StatusRequest` sent mid-sweep answered `0`, so 2 is not a blanket "busy". It is the only
 code the hub has ever returned for a move; the integration retries a move that gets it
-(`HUB_BUSY_RETRIES` × `HUB_BUSY_RETRY_DELAY`) before failing.
+(`HUB_BUSY_RETRIES` × `HUB_BUSY_RETRY_DELAY`) before failing. Presets (`Switch`,
+`Favorite`) and scenes are moves too and are retried the same way; whether the hub answers
+2 to a preset has not been seen. A stop or a jog is not retried: arriving seconds late, it
+would halt or nudge a blind after the moment had passed.
 
 The app's **"Disconnect"** label is time-based: `isDisconnectPeripheral:withHub:` compares
 now against the blind's last-heard time and flags it past **86400 s** (24 h). The
@@ -1332,7 +1335,7 @@ it wakes `status` returns the same stale cache however often it is read. The rep
 notification that never arrived. If the notification stream cannot be established at all the
 integration still works for commands, and each command's follow-up `status` call keeps the
 state fresh, but external changes (remote, app) will only show up on the listener's retries
-every `RECONNECT_INTERVAL` or the next poll, if one is set. The listener logs one error when
+every `RECONNECT_INTERVAL`, each of which reads `status`. The listener logs one error when
 the stream drops and one info line when it recovers.
 
 **`GetAllPeripheral` is cached; `status` is not.** A refresh re-reads `status` every time but

@@ -597,3 +597,46 @@ async def test_a_blind_stopped_while_its_scene_waits_is_left_out_of_it(
         call.get("PeripheralUID") == UID_BEDROOM and call.get("BottomRailPosition") == 100
         for call in sent
     )
+
+
+async def test_a_blind_stopped_while_its_scene_is_read_back_stays_stopped(
+    hass: HomeAssistant, with_scenes: MockConfigEntry, fake_hub: FakeHub
+) -> None:
+    """A stop that lands while the scene reads the hub back keeps the blind.
+
+    The scene was saved again in the app since it was last read, so the hub sends the blind
+    somewhere the copy does not say. Taking the blind back for that would cancel the stop and
+    watch the scene's position, sending it again once the stopped blind did not get there.
+    """
+    coordinator: NormanCoordinator = with_scenes.runtime_data
+    fake_hub.devices["results"]["RoomList"][0]["SceneList"] = [
+        _scene("1", "Evening", _target(UID_LIVING, 100, 100, 33))
+    ]
+    orig_control = fake_hub._control
+    orig_status = fake_hub._status
+    stop: dict[str, int] = {}
+
+    async def _control(method, url, data):  # noqa: ANN001
+        body = json.loads(data) if isinstance(data, str | bytes) else data
+        if "SetToScene" in body:  # the hub runs the scene as it is saved now
+            fake_hub.set_position(UID_LIVING, target_bottom=100, target_middle=100)
+        return await orig_control(method, url, data)
+
+    async def _status(method, url, data):  # noqa: ANN001
+        sent = any("SetToScene" in call for call in fake_hub.control_calls)
+        if sent and not stop:  # stopped while the scene reads the hub back
+            stop["serial"] = coordinator.async_supersede([UID_LIVING])
+        return await orig_status(method, url, data)
+
+    with (
+        patch.object(fake_hub, "_control", _control),
+        patch.object(fake_hub, "_status", _status),
+    ):
+        fake_hub.mock.clear_requests()
+        fake_hub._register()
+        await _run(hass, _entity_id(hass, with_scenes, f"{LIVING_ROOM}_scene_1"))
+
+    assert stop, "the read-back never happened"
+    assert coordinator.holds(UID_LIVING, stop["serial"])
+    assert UID_LIVING not in coordinator._move_watchers
+    assert coordinator.commanded_rails(UID_LIVING) is None

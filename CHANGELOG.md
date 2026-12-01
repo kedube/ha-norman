@@ -11,6 +11,31 @@ version heading and publishes it as the release's Highlights.
   ([#7](https://github.com/kedube/ha-norman/issues/7)), 1.00's tilt of 100 turns the louvers
   past horizontal as far as they go, and 50 turns them back to horizontal. The docs no longer
   call the positions past horizontal untried.
+- **A blind stopped just after a scene stays stopped.** After running a scene, the integration
+  reads the hub back to see where the scene sent each blind. If the scene had been changed in
+  the Norman app since it was last read, a blind stopped or moved during that read (about a
+  second) was taken back by the scene, and the scene's position was sent to it again about a
+  minute later. It now stays with the newer command.
+- **Presets wait out a busy hub.** Best privacy, Best view and Favorite, for one blind, a room
+  or every blind, now retry the hub's busy answer (Error 2) the way moves and scenes do: up to
+  three more times, five seconds apart. A retry is dropped once the blind is stopped or given
+  another command. Stops and jogs are still sent once, since seconds late either one acts after
+  the moment has passed.
+- **In Norman Shades, an unavailable blind no longer reads as closed.** With the hub out of
+  reach, the summary said "all closed", every window was drawn shut, and screen readers heard
+  "0% open". An unavailable blind is now drawn where the card last saw it (raised if it never
+  has), greyed, left out of the open and closed counts, and said to be at an unknown position.
+- **Arrow keys no longer move a blind while you choose colors or divided lights**, as a press on
+  the window already did not.
+- **The view from the windows keeps its birds** after the page has been in the background long
+  enough for Home Assistant to put it away, and **shows the right photograph** after an iPhone
+  or iPad gives the page's graphics back, when the hour or the weather changed meanwhile.
+- **The view no longer jumps every 68 minutes.** Its clock wrapped then, so birds vanished
+  mid-flight and clouds, water, rain and snow skipped; the moment now passes in a short fade.
+- **The view holds less graphics memory.** Its drawing canvas was sized for every window in the
+  house and never shrank; it now fits the windows on the screen, giving memory back a few
+  seconds after they scroll away. A view closed before it ever showed, or started twice by a
+  quick change of settings, no longer keeps a second drawing context.
 
 ## 1.00 — 2026-11-20
 

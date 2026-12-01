@@ -45,8 +45,9 @@ PAIRING_MODE = BinarySensorEntityDescription(
 
 
 # On the hub: whether its notification stream is connected. Every change at a remote, in the
-# Norman app or from here reaches Home Assistant through it at once; while it is down nothing
-# does until it reconnects (every RECONNECT_INTERVAL) or a poll, which is off by default.
+# Norman app or from here reaches Home Assistant through it at once; while it is down, changes
+# arrive only with the status read made each time it tries to reconnect (every
+# RECONNECT_INTERVAL).
 PUSH_UPDATES = BinarySensorEntityDescription(
     key="push_updates",
     translation_key="push_updates",

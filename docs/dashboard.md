@@ -166,6 +166,9 @@ by side, in columns.
 | While moving | The shade is drawn where it is **going**, a dashed line marks where the rail actually **is**, the status reads "Closing · 70%", and a **■ Stop** button appears on the window's corner until it arrives. |
 
 A blind the hub has stopped reporting is greyed out, reads "Unavailable", and cannot be dragged.
+It is drawn where the card last saw it, or raised if the card never has, and is left out of the
+summary line's open and closed counts: with any blind unavailable the line never says "all
+closed" or "all open".
 
 A blind the hub has not heard arrive 3½ minutes after it was sent somewhere reads **"Not
 confirmed"**, with no Stop button. It is drawn where it was sent, with the dashed line where the

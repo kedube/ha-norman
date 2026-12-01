@@ -1422,6 +1422,43 @@ const counted = (registry) => new Proxy(registry, { ownKeys: (target) => { scans
   cells = statusOf({ "cover.den_1_bottom_rail": { state:"unavailable", attributes:{} } });
   check("an unavailable blind says so", cells.d2.status.textContent === "Unavailable");
   check("an unavailable blind cannot be dragged", cells.d2.shade.disabled === true);
+
+  // A hub out of reach: no blind's position is known, so none is counted, said or drawn as closed.
+  {
+    const denOff = {
+      "cover.den_1_bottom_rail": { state:"unavailable", attributes:{} },
+      "number.den_1_bottom_rail_position": { state:"unavailable" },
+    };
+    const allOff = {
+      ...denOff,
+      "cover.front_bedroom_1_bottom_rail": { state:"unavailable", attributes:{} },
+      "cover.front_bedroom_1_middle_rail": { state:"unavailable", attributes:{} },
+      "number.front_bedroom_1_bottom_rail_position": { state:"unavailable" },
+      "number.front_bedroom_1_middle_rail_position": { state:"unavailable" },
+    };
+    const summaryOf = (c) => findAll(c._summary, (el) => el._text !== undefined).map((el) => String(el._text)).join("");
+    const off = rendered({}, { ...hass, states: { ...hass.states, ...allOff } });
+    check("with every blind unavailable the summary says neither closed nor open",
+          !/closed|open/.test(summaryOf(off)), summaryOf(off));
+    const den = off._cells.find((x) => x.blind.deviceId === "d2");
+    check("...an unavailable blind is not drawn shut on the sill",
+          near(parseFloat(den.shade.railEls[0].style.top), railTopAt(100)), den.shade.railEls[0].style.top);
+    check("...and its window says its position is unknown, with no value",
+          den.shade.zones[0].attrs["aria-valuenow"] === undefined &&
+          den.shade.zones[0].attrs["aria-valuetext"] === "Position unknown", JSON.stringify(den.shade.zones[0].attrs));
+    check("...and is greyed as unavailable", den.tile.classList.contains("unavailable"));
+    const oneOff = rendered({}, { ...hass, states: { ...hass.states, ...at(0, 0), ...denOff } });
+    check("one blind closed and one unavailable is not all closed", !summaryOf(oneOff).includes("closed"), summaryOf(oneOff));
+    // Seen at 90 before it went out of reach: drawn there still.
+    const seen = rendered();
+    seen.hass = { ...hass, states: { ...hass.states, ...denOff } };
+    const seenDen = seen._cells.find((x) => x.blind.deviceId === "d2");
+    check("a blind gone unavailable is drawn where it was last seen",
+          near(parseFloat(seenDen.shade.railEls[0].style.top), railTopAt(90)), seenDen.shade.railEls[0].style.top);
+    const list = statusOf(denOff, { hide_picture:true }).d2;
+    check("list: an unavailable rail's slider says its position is unknown",
+          list.sliders[0].input.attrs["aria-valuetext"] === "Position unknown", JSON.stringify(list.sliders[0].input.attrs));
+  }
 }
 
 // ---- writing ------------------------------------------------------------------------------
@@ -1675,6 +1712,18 @@ check("the sheer is drawn see-through", /\.fabric\.sheer \{[^}]*backdrop-filter/
   check("an arrow key tells a screen reader the new value at once",
         shade.zones[0].attrs["aria-valuenow"] === "100" && shade.zones[0].attrs["aria-valuetext"] === "100% open",
         `${shade.zones[0].attrs["aria-valuenow"]} ${shade.zones[0].attrs["aria-valuetext"]}`);
+  clearTimeout(shade.keyTimer);
+}
+
+// While the page is choosing colors or divided lights, a window is for its choice: an arrow key
+// moves nothing, as a press does not.
+{
+  const c = rendered();
+  const { shade } = c._cells.find((x) => x.blind.deviceId === "d2");
+  c._choosing = "colors";
+  c._onKey(shade, 0, { key:"ArrowUp", preventDefault() {} });
+  check("an arrow key while choosing moves nothing", !shade.keyMove && shade.dragValues[0] === undefined,
+        JSON.stringify(shade.dragValues));
   clearTimeout(shade.keyTimer);
 }
 

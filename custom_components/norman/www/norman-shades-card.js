@@ -381,6 +381,7 @@ const setText = (node, text) => {
 const setAttr = (node, name, value) => {
   if (node.getAttribute(name) !== value) node.setAttribute(name, value);
 };
+const roundOrNull = (value) => (value === null || value === undefined ? null : Math.round(value));
 
 const haIcon = (name) => {
   const node = document.createElement("ha-icon");
@@ -790,7 +791,10 @@ const STYLES = `
   }
   .row .stop ha-icon { --mdc-icon-size: 14px; }
   @keyframes n-pop { from { transform: scale(0.4); opacity: 0; } }
-  .tile.unavailable .win { filter: grayscale(1); opacity: 0.45; }
+  /* A blind out of reach, or whose position the hub has not said: drawn as it was last seen
+     here (else raised), greyed so it does not read as where the blind is. */
+  .tile.unavailable .win,
+  .tile.unknown .win { filter: grayscale(1); opacity: 0.45; }
 
   /* ---- the window -------------------------------------------------------------------
      A painted casing and sill around a recessed opening. Everything that moves is placed
@@ -1534,7 +1538,8 @@ const STYLES = `
   /* The sliders already say where each rail is; the status line only speaks up to say it
      is moving, that its move is not confirmed, or that it is unavailable. */
   .row .status.rest { display: none; }
-  .row.unavailable { opacity: 0.5; }
+  .row.unavailable,
+  .row.unknown { opacity: 0.5; }
 
   .empty { padding: 8px 0 4px; color: var(--n-muted); }
 
@@ -2095,6 +2100,9 @@ class NormanShadesCard extends HTMLElement {
     this._hero = null;
     this._roomLines = [];
     this._panes = [];
+    // Where each rail was last seen here, by entity: a rail the hub has gone quiet on is drawn
+    // there (_shadeValue).
+    this._lastKnown = new Map();
     // The forecast beside the weather over the view (_syncForecast): its list, and the
     // subscription it comes by.
     this._hours = null;
@@ -3698,7 +3706,8 @@ class NormanShadesCard extends HTMLElement {
    * a shortcut of the browser's or the system's (Alt+Left is Back), so it is left to them.
    */
   _onKey(shade, index, event, side) {
-    if (shade.disabled || event.altKey || event.ctrlKey || event.metaKey) return;
+    // While choosing, the window is for its choice (_setChoosing), as it is for a press.
+    if (shade.disabled || this._choosing || event.altKey || event.ctrlKey || event.metaKey) return;
     const activeSide = shade.drape ? side || shade.parts[0].side : null;
     const across = shade.drape && activeSide !== "right" ? -1 : 1;
     // How many steps each key moves the rail; Home and End go all the way, to 0 and to 100.
@@ -3793,11 +3802,25 @@ class NormanShadesCard extends HTMLElement {
     return index === 1 ? 32 : 68;
   }
 
-  /** What a rail is drawn at right now: a drag or key press, else _railValue. */
-  _shadeValue(shade, index) {
+  /** Where a rail is right now, as far as is known: a drag or key press, else _railValue; null if unknown. */
+  _heldValue(shade, index) {
     const dragged = shade.dragValues?.[index];
     if (dragged !== undefined) return dragged;
     return this._railValue(shade.rails[index]);
+  }
+
+  /** What a rail is drawn at right now: _heldValue, or where an unknown one was last seen (_unreported). */
+  _shadeValue(shade, index) {
+    return this._heldValue(shade, index) ?? this._unreported(shade.rails[index]);
+  }
+
+  /**
+   * Where to draw a rail whose position is unknown -- the hub out of reach, or not heard from:
+   * where it was last seen here, else raised (a Shutter's louvers horizontal). Never shut on
+   * the sill, which would say the blind is closed; the window is greyed besides (_patch).
+   */
+  _unreported(rail) {
+    return this._lastKnown.get(rail.numberId || rail.coverId) ?? (rail.louvers ? LOUVER_HORIZONTAL : 100);
   }
 
   /** How thick a roller shade's roll is at `value`, in percent of the opening's height. */
@@ -4202,6 +4225,7 @@ class NormanShadesCard extends HTMLElement {
       if (chip.disabled !== off) chip.disabled = off;
     }
     let open = 0;
+    let known = 0;
     let moving = 0;
     let lowBattery = 0;
     let settles = Infinity;
@@ -4233,6 +4257,12 @@ class NormanShadesCard extends HTMLElement {
           unconfirmed: !unavailable && Boolean(state.stale),
         };
       });
+      rails.forEach((rail, index) => {
+        if (states[index].shown !== null) this._lastKnown.set(rail.numberId || rail.coverId, states[index].shown);
+      });
+      // Counted, and drawn as itself, only while the hub says where the blind is.
+      cell.known = !unavailable && states[0].shown !== null;
+      cell.tile.classList.toggle("unknown", !unavailable && !cell.known);
 
       if (shade) {
         this._patchShade(shade, states, unavailable);
@@ -4271,13 +4301,14 @@ class NormanShadesCard extends HTMLElement {
         if (cell.refreshEl.disabled !== off) cell.refreshEl.disabled = off;
       }
 
-      cell.open = (states[0].shown ?? 0) > 0;
+      cell.open = cell.known && states[0].shown > 0;
       cell.moving = isMoving;
+      if (cell.known) known += 1;
       if (cell.open) open += 1;
       if (isMoving) moving += 1;
     }
 
-    this._patchSummary(this._cells.length, open, moving, lowBattery);
+    this._patchSummary(this._cells.length, open, moving, lowBattery, known);
     this._patchRoomLines();
 
     // Redraw when the next move window closes, even if no state changes by then: a blind that
@@ -4297,7 +4328,7 @@ class NormanShadesCard extends HTMLElement {
       const [state] = states;
       const showMarker = (state.moving || state.unconfirmed) && shade.dragValues[0] === undefined;
       const reach = showMarker ? this._drapeReach(shade, state.current) : 0;
-      const value = Math.round(this._shadeValue(shade, 0) ?? 0);
+      const value = roundOrNull(this._heldValue(shade, 0));
       for (const part of shade.parts) {
         part.marker.classList.toggle("on", showMarker);
         if (showMarker) part.marker.style.left = `${round3(this._drapeEdge(part, reach))}%`;
@@ -4317,13 +4348,21 @@ class NormanShadesCard extends HTMLElement {
       }
       shade.railEls[index].classList.toggle("moving", state.moving);
       const zone = shade.zones[index];
-      this._sayValue(zone, Math.round(this._shadeValue(shade, index) ?? 0), Boolean(shade.louvers));
+      this._sayValue(zone, roundOrNull(this._heldValue(shade, index)), Boolean(shade.louvers));
       setAttr(zone, "aria-disabled", String(unavailable));
     });
   }
 
-  /** Where a rail's grab zone says the rail is, to assistive technology; a Shutter's in its words. */
+  /**
+   * Where a rail's grab zone says the rail is, to assistive technology; a Shutter's in its words.
+   * A rail whose position is unknown (`value` null) has no value to say, only that it is unknown.
+   */
   _sayValue(zone, value, louvers = false) {
+    if (value === null) {
+      zone.removeAttribute("aria-valuenow");
+      setAttr(zone, "aria-valuetext", this._t("position_unknown"));
+      return;
+    }
     setAttr(zone, "aria-valuenow", String(value));
     setAttr(zone, "aria-valuetext", louvers ? this._louverWords(value) : this._t("percent_open", { value }));
   }
@@ -4348,12 +4387,16 @@ class NormanShadesCard extends HTMLElement {
     if (input.disabled !== unavailable) input.disabled = unavailable;
     if (slider.keyTimer) return;
     const shown = this._railValue(rail);
-    const position = sliderValueOf(rail, shown ?? 0);
+    // A rail whose position is unknown sits where it was last seen, and says it is unknown.
+    const drawn = shown ?? this._unreported(rail);
+    const position = sliderValueOf(rail, drawn);
     if (input.value !== position) input.value = position;
     // A rail's fill shows where the hub has it; a Shutter's, the stop its thumb is on.
-    const fill = rail.louvers ? `${round3((100 * Number(position)) / sliderMax(rail))}%` : `${shown ?? 0}%`;
+    const fill = rail.louvers ? `${round3((100 * Number(position)) / sliderMax(rail))}%` : `${drawn}%`;
     if (input.style.getPropertyValue?.("--n-fill") !== fill) input.style.setProperty?.("--n-fill", fill);
     setText(value, shown === null ? "—" : this._pct(shown));
+    if (shown === null) setAttr(input, "aria-valuetext", this._t("position_unknown"));
+    else input.removeAttribute("aria-valuetext");
   }
 
   /**
@@ -4392,20 +4435,24 @@ class NormanShadesCard extends HTMLElement {
     return this._t("two_rails", { middle_rail: rails[1].short, middle, bottom_rail: rails[0].short, bottom });
   }
 
-  _patchSummary(total, open, moving, lowBattery) {
-    if (this._summary) this._fillCounts(this._summary, total, open, moving, lowBattery);
+  _patchSummary(total, open, moving, lowBattery, known = total) {
+    if (this._summary) this._fillCounts(this._summary, total, open, moving, lowBattery, true, known);
   }
 
   /**
    * "12 shades · 9 open · 1 moving · 2 low batteries" in `line`, rewritten only when it changes.
    * A room's line leaves the count out (`counted` false): its windows are right beneath it.
+   * `known` is how many of the shades the hub says the position of: "all closed" and "all open"
+   * are said only of all of them, and with some unknown only how many are open, if any.
    */
-  _fillCounts(line, total, open, moving, lowBattery, counted = true) {
+  _fillCounts(line, total, open, moving, lowBattery, counted = true, known = total) {
     const parts = counted ? [[this._t("shades", { count: total }), ""]] : [];
-    if (total) {
+    if (total && known === total) {
       if (open === 0) parts.push([this._t("all_closed"), ""]);
       else if (open === total) parts.push([this._t(total === 1 ? "one_open" : "all_open"), ""]);
       else parts.push([this._t("some_open", { count: open }), ""]);
+    } else if (open) {
+      parts.push([this._t("some_open", { count: open }), ""]);
     }
     if (moving) parts.push([this._t("moving", { count: moving }), "live"]);
     if (lowBattery) parts.push([this._t("low_battery", { count: lowBattery }), "warn"]);
@@ -4428,7 +4475,8 @@ class NormanShadesCard extends HTMLElement {
     for (const { line, cells } of this._roomLines) {
       if (!line) continue;
       const count = (test) => cells.filter(test).length;
-      this._fillCounts(line, cells.length, count((cell) => cell.open), count((cell) => cell.moving), 0, false);
+      const [open, moving, known] = [count((cell) => cell.open), count((cell) => cell.moving), count((cell) => cell.known)];
+      this._fillCounts(line, cells.length, open, moving, 0, false, known);
     }
     for (const tab of this._tabs) {
       if (!tab.room) continue;

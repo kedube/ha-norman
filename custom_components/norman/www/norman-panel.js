@@ -260,30 +260,39 @@ class NormanPanel extends HTMLElement {
     return flipped;
   }
 
-  // The view's module is here: make the view, unless the option went off while it loaded.
+  // The view's module is here: make the view, unless the option went off while it loaded. Until
+  // the view is made or given up, `_viewLoading` stays set, so a config that arrives meanwhile
+  // does not start a second one; the view takes the config as it is once it has loaded.
   async _startView(LivingView) {
-    this._viewLoading = null;
-    const wanted = this._viewConfig();
-    if (!wanted) return;
-    const view = new LivingView(this._stage);
-    view.configure(wanted);
-    view.light = this.hasAttribute("light");
-    if (this._hass) view.hass = this._hass;
     try {
-      await view.load();
-    } catch (err) {
-      view.destroy();
-      this._viewUnavailable(err);
-      return;
+      const wanted = this._viewConfig();
+      if (!wanted) return;
+      const view = new LivingView(this._stage);
+      view.configure(wanted);
+      view.light = this.hasAttribute("light");
+      if (this._hass) view.hass = this._hass;
+      try {
+        await view.load();
+      } catch (err) {
+        view.destroy();
+        this._viewUnavailable(err);
+        return;
+      }
+      const now = this._viewConfig();
+      if (!now) {
+        view.destroy();
+        return;
+      }
+      view.configure(now);
+      view.light = this.hasAttribute("light");
+      this._view?.destroy();
+      this._view = view;
+      if (this._hass) view.hass = this._hass;
+      if (this._card) this._card.view = view;
+      if (this._connected) view.connect();
+    } finally {
+      this._viewLoading = null;
     }
-    if (!this._viewConfig()) {
-      view.destroy();
-      return;
-    }
-    this._view = view;
-    if (this._hass) view.hass = this._hass;
-    if (this._card) this._card.view = view;
-    if (this._connected) view.connect();
   }
 
   // Without its photographs the page is the plain card again, which works as it always has.
