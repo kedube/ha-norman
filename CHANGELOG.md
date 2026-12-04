@@ -5,7 +5,7 @@ Notable changes for each tagged release. Versions correspond to git tags and to 
 **Unreleased** as part of each change; the release workflow rotates that section into a
 version heading and publishes it as the release's Highlights.
 
-## Unreleased
+## 1.03 — 2026-12-04
 
 - **A blind sent back with its remote stays there.** 1.02 kept the Norman app's newer command,
   but not the remote's. A remote talks to the blind directly, so the hub learns nothing until
