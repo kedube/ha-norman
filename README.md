@@ -359,7 +359,7 @@ and paste its address:
   transmit them, so they are queued and spaced ([docs/options.md](docs/options.md#command-spacing)).
 - **Ignored commands are chased.** A blind silent a minute after a command is asked to report
   in and resent, up to three sends, then logged as a warning. A newer command from the Norman
-  app is not undone ([more](docs/entities.md#data-updates)).
+  app or a remote is not undone ([more](docs/entities.md#data-updates)).
 - **Reconnects.** The long-poll is recycled every 5 minutes (old connections go quiet), and
   re-established 15 seconds after any drop. Every reconnect re-reads the list of blinds and
   their state, so a blind paired after setup shows up without a restart, and a missed

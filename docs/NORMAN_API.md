@@ -708,6 +708,18 @@ app 23 s later, then the blind reporting in at 100 36 s after that. So a target 
 after showing the watchdog's own, with the `Timestamp` unchanged, is a newer command, and the
 watchdog does not resend.
 
+A Norman remote does not go through the hub. It talks to the blind directly, and the hub hears
+nothing until the blind reports in once it stops: a new `Timestamp`, with the target replaced by
+the blind's position. Diagnostics from one hub (2026-12) showed this: a close from Home
+Assistant, the blind sent back up with its remote, and nothing at the hub until the blind
+reported in at its starting position 59 s after the command, unasked. A blind that misses a
+command does not report in on its own (the 2026-09-18 blind above stayed silent for twelve
+minutes, until a sweep), and one that hears a command reports in when it is done, even with
+nothing to move ([Notification stream, as observed](#notification-stream-as-observed)). So the
+watchdog also stands down on a report-in it did not ask for that is not nearer the goal. Only
+one that arrives before its `StatusRequest` can count: an answer from the starting position
+afterwards is the same whether the blind missed the command or was sent back.
+
 ### Pairing mode
 
 `{"PairingMode": 5}` on `control`, with no scope field, opens the hub's pairing window. The

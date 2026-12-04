@@ -5,6 +5,17 @@ Notable changes for each tagged release. Versions correspond to git tags and to 
 **Unreleased** as part of each change; the release workflow rotates that section into a
 version heading and publishes it as the release's Highlights.
 
+## Unreleased
+
+- **A blind sent back with its remote stays there.** 1.02 kept the Norman app's newer command,
+  but not the remote's. A remote talks to the blind directly, so the hub learns nothing until
+  the blind reports in where it stopped, and a blind sent back to where it started read as one
+  that never moved: the command went again, twice. A blind that misses a command does not
+  report in on its own, so a report-in Home Assistant did not ask for, not nearer where the
+  blind was sent, now ends the check, with an info line in the log. It has to arrive within the
+  minute the check waits before asking the blind to report in; a blind back where it started
+  that reports in later is still sent the command again.
+
 ## 1.02 — 2026-12-04
 
 - **A blind sent back in the Norman app stays there.** After a move or a preset from Home

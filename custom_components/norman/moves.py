@@ -10,7 +10,8 @@ them straight, mixed into ``NormanCoordinator`` (``MoveTracker``):
   waited its turn is dropped rather than sent after a stop or a newer command;
 - the move watchdog (``async_watch_move`` and ``_async_supervise``), which asks a silent
   blind to report in and sends the command again only if it never moved, and stands down
-  when a command from elsewhere, such as the Norman app, gives the blind a new target;
+  when a command from elsewhere, such as the Norman app, gives the blind a new target, or
+  when the blind reports in on its own somewhere else, as after a move at its remote;
 - when each blind set off for a target it has not reached (``travelling``), for the
   covers' opening and closing states.
 
@@ -58,10 +59,14 @@ type _Rails = tuple[int | None, int | None]
 
 
 class _Sighting(NamedTuple):
-    """Where the hub last saw a blind, and when it last heard from it (its ``Timestamp``)."""
+    """Where the hub last saw a blind, and when it last heard from it (its ``Timestamp``).
+
+    ``targets`` is the hub's target for it at the time.
+    """
 
     rails: _Rails
     heard: Any
+    targets: _Rails = (None, None)
 
 
 def _rails(data: NormanPeripheralData) -> _Rails:
@@ -212,11 +217,24 @@ class MoveTracker:
         entry.async_on_unload(self._async_cancel_heading_timer)
         # Each blind's last takeover by a stop, a jog or a preset (async_supersede).
         self._takeovers: dict[int, int] = {}
+        # When each blind was last asked from here to report in (a StatusRequest): its
+        # Timestamp then. The next report after that is the answer (_sent_elsewhere_check).
+        self._report_asks: dict[int, Any] = {}
 
     def _still_holds(self, device_ids: Iterable[int], serial: int) -> Callable[[], bool]:
         """The check a command for these blinds, taken over as ``serial``, is sent under."""
         claims: dict[int, int | None] = dict.fromkeys(device_ids, serial)
         return lambda: self._holds_all(claims)
+
+    @callback
+    def note_report_asked(self, device_ids: Iterable[int]) -> None:
+        """Note these blinds are about to be asked to report in, before the request goes.
+
+        Their next report is then known to be the answer, and not one made on their own
+        (``_sent_elsewhere_check``).
+        """
+        for device_id in device_ids:
+            self._report_asks[device_id] = self._sighting(device_id).heard
 
     def travelling(self, device_id: int) -> bool:
         """Whether a blind is on its way to a target it has not reached yet.
@@ -533,8 +551,9 @@ class MoveTracker:
         shows it never moved, the command goes again. After ``MOVE_ATTEMPTS`` sends the blind
         is reported as not responding, with a warning in the log and a ``norman_command_failed``
         event. A command from elsewhere that gives the blind a new target meanwhile ends the
-        watch (``_taken_over_check``). Nothing here holds up other commands: the requests it
-        does send queue with everything else, paced like any other.
+        watch (``_taken_over_check``), and so does the blind reporting in on its own short of
+        the goal (``_sent_elsewhere_check``). Nothing here holds up other commands: the
+        requests it does send queue with everything else, paced like any other.
         """
         name = self._blind_name(device_id)
         try:
@@ -554,16 +573,27 @@ class MoveTracker:
                     return
             for attempt in range(1, MOVE_ATTEMPTS + 1):
                 taken_over = self._taken_over_check(device_id, start, goal)
-                if await self._async_wait_for_progress(device_id, start, goal, taken_over):
+                sent_elsewhere = self._sent_elsewhere_check(device_id, start, goal)
+                if await self._async_wait_for_progress(
+                    device_id, start, goal, (taken_over, sent_elsewhere)
+                ):
                     if taken_over():
                         _LOGGER.info(
                             "%s was given a new target by another controller, such as the "
                             "Norman app; not sending this command again",
                             name,
                         )
+                    elif sent_elsewhere():
+                        _LOGGER.info(
+                            "%s reported in on its own without reaching this command's "
+                            "target, as it does after a move at its remote; not sending this "
+                            "command again",
+                            name,
+                        )
                     return
                 # Silent for the whole travel time: ask the blind where it is.
                 asked = self._sighting(device_id)
+                self.note_report_asked((device_id,))
                 await self.api.async_request_status(device_id)
                 await self._async_wait_for_report(device_id, asked)
                 if self._made_progress(device_id, start, goal):
@@ -590,27 +620,29 @@ class MoveTracker:
                 self.async_forget_move(device_id, serial)
 
     async def _async_wait_for_progress(
-        self, device_id: int, start: _Sighting, goal: _Rails, taken_over: Callable[[], bool]
+        self,
+        device_id: int,
+        start: _Sighting,
+        goal: _Rails,
+        overrides: Iterable[Callable[[], bool]],
     ) -> bool:
         """Wait up to ``MOVE_TIMEOUT`` for the blind to report it moved towards ``goal``.
 
         Only a report made since the command counts early on: a blind still finishing an
         earlier move can be sitting on the new goal in the hub's cache without having heard
         the new command. Once the time is up, being at the goal is enough -- a blind that was
-        already there has nothing to report. A command from elsewhere taking the blind over
-        (``taken_over``) ends the wait too: there is nothing left to wait for.
+        already there has nothing to report. The blind taken over by something else (any of
+        ``overrides``) ends the wait too: there is nothing left to wait for.
         """
-        if await self._async_wait_until(
-            # taken_over goes first: it has to see every update to notice the hub's target.
-            lambda: (
-                taken_over()
-                or (
-                    self._heard_since(device_id, start)
-                    and self._made_progress(device_id, start, goal)
-                )
-            ),
-            MOVE_TIMEOUT,
-        ):
+
+        def done() -> bool:
+            # Every override runs on every update: each keeps track of what it has seen.
+            overridden = [check() for check in overrides]
+            return any(overridden) or (
+                self._heard_since(device_id, start) and self._made_progress(device_id, start, goal)
+            )
+
+        if await self._async_wait_until(done, MOVE_TIMEOUT):
             return True
         return self._made_progress(device_id, start, goal)
 
@@ -656,6 +688,54 @@ class MoveTracker:
             return taken
 
         return taken_over
+
+    def _sent_elsewhere_check(
+        self, device_id: int, start: _Sighting, goal: _Rails
+    ) -> Callable[[], bool]:
+        """A check, for one attempt, that the blind was sent somewhere else after this command.
+
+        A Norman remote talks to the blind directly: the hub hears nothing of it until the
+        blind reports in once it stops, and that report-in replaces the hub's target with
+        where the blind is. So a blind stopped at its remote and sent back to where it
+        started leaves nothing for ``_taken_over_check`` to see, and its report-in there
+        reads as a command it never heard. The two differ in that report-in, though. A
+        blind that misses a command stays silent: one sat on a target it never went to for
+        twelve minutes on 2026-09-18, until a sweep had it report in. A blind that hears one
+        reports in when it is done, even with nothing to move (docs/NORMAN_API.md). So a
+        report-in nothing from here asked for (``note_report_asked``), not nearer the goal,
+        means the blind heard something and ended up elsewhere, and the watch stands down.
+        A blind that heard this command and would not move reads the same, and is not sent
+        it again either.
+
+        Anything less certain is left to the watch. Without a ``Timestamp`` a report-in
+        cannot be told apart, so a blind that has none is never sent elsewhere. Nor is one
+        the hub showed still heading for an earlier target when this command went out: its
+        report-in may be that move ending. The first report after a request from here is
+        its answer, made whether or not it heard this command, and only the reports after it
+        count. Once true, it stays true.
+        """
+        armed = (
+            start.heard is not None
+            and start.targets[0] is not None
+            and (_arrived(start.targets, start.rails, 0) or _arrived(start.targets, goal, 0))
+        )
+        last_heard = start.heard
+        elsewhere = False
+
+        def sent_elsewhere() -> bool:
+            nonlocal last_heard, elsewhere
+            if elsewhere or not armed:
+                return elsewhere
+            heard = self._sighting(device_id).heard
+            if heard is None or heard == last_heard:
+                return False
+            answer = self._report_asks.get(device_id) == last_heard
+            last_heard = heard
+            if not answer and not self._made_progress(device_id, start, goal):
+                elsewhere = True
+            return elsewhere
+
+        return sent_elsewhere
 
     async def _async_wait_for_report(self, device_id: int, asked: _Sighting) -> None:
         """Wait up to ``MOVE_REPORT_WAIT`` for the blind to answer a status request."""
@@ -711,7 +791,7 @@ class MoveTracker:
         data = (self.data or {}).get(device_id)
         if data is None:
             return _Sighting((None, None), None)
-        return _Sighting(_rails(data), data.last_update)
+        return _Sighting(_rails(data), data.last_update, _targets(data))
 
     def _heard_since(self, device_id: int, before: _Sighting) -> bool:
         """Whether the blind has reported in since ``before`` was taken.

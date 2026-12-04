@@ -182,8 +182,20 @@ it never holds up the next command.
   ends without sending anything, with an info line in the log. Without this, a blind stopped in
   the app and sent back to where it started looked as if it had never moved, and the command
   went again. A blind whose status has no `Timestamp` is always chased, because for it a
-  report-in at its old position looks the same as a new command. So is a blind whose new target
-  arrives in the same read as its report-in.
+  report-in at its old position looks the same as a new command.
+- So does a blind sent elsewhere at its remote. A Norman remote talks to the blind directly: the
+  hub hears nothing until the blind reports in where it stopped, and its target follows it
+  there. A blind that misses a command stays silent, while one that hears a command reports in
+  when it is done. So a report-in that Home Assistant did not ask for, not nearer where the
+  blind was sent, ends the check too, with an info line in the log. A blind that heard the
+  command and would not move reads the same, and is not sent it again either. The report-in has
+  to arrive before the check asks the blind to report in, 60 seconds after the command. A blind
+  back where it started that has not reported in by then answers from there, exactly as one that
+  missed the command does, and is sent the command again. Neither a blind the hub showed still
+  heading for an earlier target when the command went out (its report-in may be that move
+  ending) nor one whose status has no `Timestamp` is let off this way. The answers to a refresh
+  from Home Assistant do not count, but a refresh in the Norman app during the check reads as a
+  move at the remote.
 - A blind that ignores all three is logged as a warning naming it (Settings → System → Logs)
   and fires a `norman_command_failed` event, which an automation can turn into a notification.
   It is not raised in Repairs: one command going unanswered is not something you have to fix,

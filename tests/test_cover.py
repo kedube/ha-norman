@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 import json
 import logging
@@ -742,8 +743,14 @@ async def test_move_watchdog_stops_as_soon_as_the_blind_reports_moving(
 async def test_a_report_away_from_the_goal_does_not_confirm_the_move(
     hass: HomeAssistant, init_integration: MockConfigEntry, fake_hub: FakeHub
 ) -> None:
-    """A blind finishing an earlier move reports in, but not towards this move's goal."""
+    """A blind finishing an earlier move reports in, but not towards this move's goal.
+
+    The hub showed it heading for 70 when the move went out, so its report-in there may be
+    that move ending, with this one never heard: the watch carries on.
+    """
     coordinator: NormanCoordinator = init_integration.runtime_data
+    fake_hub.set_position(UID_LIVING, target_bottom=70)
+    await coordinator.async_refresh()
     await _call(hass, COVER_DOMAIN, SERVICE_SET_COVER_POSITION, **{ATTR_POSITION: 10})
     task = coordinator._move_watchers[UID_LIVING]
 
@@ -848,16 +855,68 @@ async def test_a_newer_command_from_the_norman_app_is_not_undone(
     assert "Living Drape was given a new target by another controller" in caplog.text
 
 
-async def test_a_blind_that_missed_the_move_is_still_chased_after_it_reports_in(
-    hass: HomeAssistant, init_integration: MockConfigEntry, fake_hub: FakeHub
+@pytest.mark.parametrize(
+    ("where", "shown_first"),
+    [
+        pytest.param(40, True, id="back-where-it-started"),
+        pytest.param(100, True, id="further-from-the-goal"),
+        pytest.param(40, False, id="target-and-report-in-one-read"),
+    ],
+)
+async def test_a_blind_sent_elsewhere_at_its_remote_is_not_sent_the_move_again(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    fake_hub: FakeHub,
+    caplog: pytest.LogCaptureFixture,
+    where: int,
+    shown_first: bool,
 ) -> None:
-    """A report-in at the old position moves the hub's target there, and is not a new command.
+    """A blind stopped at its remote and sent elsewhere stays where the remote sent it.
 
-    The hub records the move's target, and the blind, which never heard the move, reports
-    in where it was. The hub's target follows it there, as it would for a command from the
-    Norman app, but the blind's Timestamp moves too, so the move is still chased. A command
-    from the app that reaches the hub in the same read as the blind's report-in looks the
-    same, and is chased as well.
+    The remote talks to the blind directly, so the hub hears nothing until the blind reports
+    in where it stopped, and its target follows it there. Sent back to where it started,
+    the blind read as one that never heard the move, and the watch sent the move again,
+    twice. A blind that misses a command does not report in on its own, though, so a report
+    nothing asked for, not nearer the goal, ends the watch.
+    """
+    caplog.set_level(logging.INFO, logger="custom_components.norman.moves")
+    coordinator: NormanCoordinator = init_integration.runtime_data
+    await _call(hass, COVER_DOMAIN, SERVICE_SET_COVER_POSITION, **{ATTR_POSITION: 10})
+    task = coordinator._move_watchers[UID_LIVING]
+    if shown_first:
+        fake_hub.set_position(UID_LIVING, target_bottom=10)
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert not task.done()
+
+    _reports_in(fake_hub, UID_LIVING, where)
+    await coordinator.async_refresh()
+    await asyncio.wait_for(task, 1)
+
+    assert len(_moves(fake_hub, UID_LIVING)) == 1
+    assert not _status_requests(fake_hub, UID_LIVING)
+    assert "Living Drape reported in on its own without reaching" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [
+        pytest.param(lambda c: c.async_request_status_of([UID_LIVING]), id="blind"),
+        pytest.param(lambda c: c.async_refresh_blinds(c.data[UID_LIVING].room_id), id="room"),
+        pytest.param(lambda c: c.async_refresh_blinds(), id="hub"),
+    ],
+)
+async def test_a_blind_that_missed_the_move_is_still_chased_after_answering_a_refresh(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    fake_hub: FakeHub,
+    ask: Callable[[NormanCoordinator], Awaitable[None]],
+) -> None:
+    """A report-in asked for from Home Assistant is an answer, not a blind sent elsewhere.
+
+    The blind never heard the move, and reports in where it was when a refresh asks it to.
+    The hub's target follows it there, but the refresh asked for that report, so the move
+    is still chased.
     """
     coordinator: NormanCoordinator = init_integration.runtime_data
     await _call(hass, COVER_DOMAIN, SERVICE_SET_COVER_POSITION, **{ATTR_POSITION: 10})
@@ -865,6 +924,7 @@ async def test_a_blind_that_missed_the_move_is_still_chased_after_it_reports_in(
 
     fake_hub.set_position(UID_LIVING, target_bottom=10)
     await coordinator.async_refresh()
+    await ask(coordinator)
     _reports_in(fake_hub, UID_LIVING, 40)
     await coordinator.async_refresh()
     await hass.async_block_till_done()
@@ -876,8 +936,42 @@ async def test_a_blind_that_missed_the_move_is_still_chased_after_it_reports_in(
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=MOVE_REPORT_WAIT + 1))
     await settle(hass)
 
-    assert len(_status_requests(fake_hub, UID_LIVING)) == 1
     assert len(_moves(fake_hub, UID_LIVING)) == 2, "sent again"
+    coordinator.async_cancel_move_watch(UID_LIVING)
+
+
+async def test_a_late_answer_to_the_watchs_own_request_is_not_a_blind_sent_elsewhere(
+    hass: HomeAssistant, init_integration: MockConfigEntry, fake_hub: FakeHub
+) -> None:
+    """The blind answers the watch's status request only after the move has gone again.
+
+    Its answer, from where it was, arrives while the watch waits on the resend. The watch
+    asked for it, so it is not taken for a move at the remote, and the chase goes on.
+    """
+    coordinator: NormanCoordinator = init_integration.runtime_data
+    await _call(hass, COVER_DOMAIN, SERVICE_SET_COVER_POSITION, **{ATTR_POSITION: 10})
+    fake_hub.set_position(UID_LIVING, target_bottom=10)
+    await coordinator.async_refresh()
+
+    # Silent past the travel time and the wait for an answer: the move goes again.
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=MOVE_TIMEOUT + 1))
+    await settle(hass)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=MOVE_REPORT_WAIT + 1))
+    await settle(hass)
+    assert len(_moves(fake_hub, UID_LIVING)) == 2
+
+    # The answer to the status request, late.
+    _reports_in(fake_hub, UID_LIVING, 40)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert not coordinator._move_watchers[UID_LIVING].done()
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=MOVE_TIMEOUT + 1))
+    await settle(hass)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=MOVE_REPORT_WAIT + 1))
+    await settle(hass)
+
+    assert len(_moves(fake_hub, UID_LIVING)) == 3, "sent a third time"
     coordinator.async_cancel_move_watch(UID_LIVING)
 
 

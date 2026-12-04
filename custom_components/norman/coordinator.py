@@ -222,9 +222,11 @@ class NormanCoordinator(DataUpdateCoordinator[NormanDevices], MoveTracker):
         An unscoped ``StatusRequest`` reached all thirteen blinds on a hub in a live test,
         with the last answer arriving within two minutes. A ``RoomID`` did not constrain
         that verb, so room refresh uses one addressed request per blind. Their answers
-        arrive later as hub notifications.
+        arrive later as hub notifications, and are not taken for blinds moved at a remote
+        (``note_report_asked``).
         """
         if room_id is None:
+            self.note_report_asked(self.data or {})
             await self.api.async_send_room_control(
                 None, {HUB_CMD_REQUEST_STATUS: HUB_COMMAND_SETTING}
             )
@@ -232,6 +234,7 @@ class NormanCoordinator(DataUpdateCoordinator[NormanDevices], MoveTracker):
 
         for device_id, device in (self.data or {}).items():
             if device.room_id == room_id:
+                self.note_report_asked((device_id,))
                 await self.api.async_request_status(device_id)
 
     async def async_report_battery_levels(self, room_id: int | None = None) -> None:
@@ -328,6 +331,7 @@ class NormanCoordinator(DataUpdateCoordinator[NormanDevices], MoveTracker):
         devices = self.data or {}
         for device_id in sorted(set(device_ids)):
             if device_id in devices:
+                self.note_report_asked((device_id,))
                 await self.api.async_request_status(device_id)
 
     @property
