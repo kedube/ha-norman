@@ -5,6 +5,17 @@ Notable changes for each tagged release. Versions correspond to git tags and to 
 **Unreleased** as part of each change; the release workflow rotates that section into a
 version heading and publishes it as the release's Highlights.
 
+## Unreleased
+
+- **A blind sent back in the Norman app stays there.** After a move or a preset from Home
+  Assistant, the integration checks that the blind went, and sends the command again if it
+  did not. A blind stopped in the Norman app and sent back to where it started before it
+  reported in looked like one that never moved, so about a minute later the command went
+  again and undid the app's. The hub shows the app's new target before the blind reports in,
+  and the check now ends when it sees one, with an info line in the log. A blind whose status
+  has no `Timestamp` is still sent the command again, because for it a report-in at its old
+  position looks the same as a new command.
+
 ## 1.01 — 2026-12-01
 
 - **A Shutter's whole turn is verified.** On PerfectTilt shutters

@@ -9,7 +9,8 @@ them straight, mixed into ``NormanCoordinator`` (``MoveTracker``):
 - which command last took each blind over (``holds``, ``async_supersede``), so one that
   waited its turn is dropped rather than sent after a stop or a newer command;
 - the move watchdog (``async_watch_move`` and ``_async_supervise``), which asks a silent
-  blind to report in and sends the command again only if it never moved;
+  blind to report in and sends the command again only if it never moved, and stands down
+  when a command from elsewhere, such as the Norman app, gives the blind a new target;
 - when each blind set off for a target it has not reached (``travelling``), for the
   covers' opening and closing states.
 
@@ -531,8 +532,9 @@ class MoveTracker:
         blind that stays quiet is asked to report in (one ``StatusRequest``); if its answer
         shows it never moved, the command goes again. After ``MOVE_ATTEMPTS`` sends the blind
         is reported as not responding, with a warning in the log and a ``norman_command_failed``
-        event. Nothing here holds up other commands: the requests it does send queue with
-        everything else, paced like any other.
+        event. A command from elsewhere that gives the blind a new target meanwhile ends the
+        watch (``_taken_over_check``). Nothing here holds up other commands: the requests it
+        does send queue with everything else, paced like any other.
         """
         name = self._blind_name(device_id)
         try:
@@ -551,7 +553,14 @@ class MoveTracker:
                 if goal is None:
                     return
             for attempt in range(1, MOVE_ATTEMPTS + 1):
-                if await self._async_wait_for_progress(device_id, start, goal):
+                taken_over = self._taken_over_check(device_id, start, goal)
+                if await self._async_wait_for_progress(device_id, start, goal, taken_over):
+                    if taken_over():
+                        _LOGGER.info(
+                            "%s was given a new target by another controller, such as the "
+                            "Norman app; not sending this command again",
+                            name,
+                        )
                     return
                 # Silent for the whole travel time: ask the blind where it is.
                 asked = self._sighting(device_id)
@@ -581,23 +590,72 @@ class MoveTracker:
                 self.async_forget_move(device_id, serial)
 
     async def _async_wait_for_progress(
-        self, device_id: int, start: _Sighting, goal: _Rails
+        self, device_id: int, start: _Sighting, goal: _Rails, taken_over: Callable[[], bool]
     ) -> bool:
         """Wait up to ``MOVE_TIMEOUT`` for the blind to report it moved towards ``goal``.
 
         Only a report made since the command counts early on: a blind still finishing an
         earlier move can be sitting on the new goal in the hub's cache without having heard
         the new command. Once the time is up, being at the goal is enough -- a blind that was
-        already there has nothing to report.
+        already there has nothing to report. A command from elsewhere taking the blind over
+        (``taken_over``) ends the wait too: there is nothing left to wait for.
         """
         if await self._async_wait_until(
+            # taken_over goes first: it has to see every update to notice the hub's target.
             lambda: (
-                self._heard_since(device_id, start) and self._made_progress(device_id, start, goal)
+                taken_over()
+                or (
+                    self._heard_since(device_id, start)
+                    and self._made_progress(device_id, start, goal)
+                )
             ),
             MOVE_TIMEOUT,
         ):
             return True
         return self._made_progress(device_id, start, goal)
+
+    def _taken_over_check(
+        self, device_id: int, start: _Sighting, goal: _Rails
+    ) -> Callable[[], bool]:
+        """A check, for one attempt, that a command from elsewhere has replaced this one.
+
+        A command from the Norman app goes to the hub without passing through here, so
+        nothing supersedes the watch (``async_supersede``). A blind stopped in the app and
+        sent back to where it started, before it reports in, then reads as one that never
+        moved, and the watch would undo the app's command by sending this one again. The hub
+        records the app's target as it records every command it accepts, though. A dropped
+        command leaves the hub's target alone until the blind reports in (const.py,
+        ``MOVE_TIMEOUT``), and a report-in replaces the target with where the blind is and
+        moves its ``Timestamp``. So once the hub has shown this command's target, a different
+        target with the ``Timestamp`` unchanged since ``start`` is a newer command from
+        elsewhere.
+
+        Anything less certain is left to the watch. Without a ``Timestamp`` a report-in at
+        the old position looks the same as a new command, so a blind that has none is never
+        taken over, and nor is one heard from since ``start``. A target the hub never shows
+        exactly as sent arms nothing. Once true, it stays true: the blind's report-in that
+        follows would otherwise hide what was seen.
+        """
+        seen_goal = False
+        taken = False
+
+        def taken_over() -> bool:
+            nonlocal seen_goal, taken
+            if taken:
+                return True
+            data = (self.data or {}).get(device_id)
+            if data is None or start.heard is None or data.last_update != start.heard:
+                return False
+            targets = _targets(data)
+            if targets[0] is None:
+                return False
+            if _arrived(targets, goal, 0):
+                seen_goal = True
+            elif seen_goal:
+                taken = True
+            return taken
+
+        return taken_over
 
     async def _async_wait_for_report(self, device_id: int, asked: _Sighting) -> None:
         """Wait up to ``MOVE_REPORT_WAIT`` for the blind to answer a status request."""

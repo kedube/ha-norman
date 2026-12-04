@@ -701,6 +701,12 @@ the first, Request status and Refresh blinds ask on demand. The report-in also *
 the target** with the
 blind's actual position, so a check that compares position with target after asking the blind
 to report in always passes; the watchdog keeps the target it read when the command was sent.
+A command from the Norman app shows in the target as soon as the hub accepts it, and the
+blind's `Timestamp` stays unchanged until the blind reports in. A debug log from one hub
+(2026-12) showed this: a move to bottom 0 from Home Assistant, the target back at 100 from the
+app 23 s later, then the blind reporting in at 100 36 s after that. So a target that changes
+after showing the watchdog's own, with the `Timestamp` unchanged, is a newer command, and the
+watchdog does not resend.
 
 ### Pairing mode
 

@@ -175,6 +175,15 @@ it never holds up the next command.
   three sends in all. The answer also corrects a blind that did move but whose report the hub
   missed: on 2026-10-12 one closed for Best privacy while the hub showed it open, heading for
   closed, for two hours, until it was asked.
+- A newer command from elsewhere ends the check. The Norman app's commands go to the hub
+  without passing through Home Assistant, and the hub shows a command's target as soon as it
+  accepts it, before the blind reports in. So once the hub has shown the target Home Assistant
+  sent, a different target before the blind has reported in is a newer command, and the check
+  ends without sending anything, with an info line in the log. Without this, a blind stopped in
+  the app and sent back to where it started looked as if it had never moved, and the command
+  went again. A blind whose status has no `Timestamp` is always chased, because for it a
+  report-in at its old position looks the same as a new command. So is a blind whose new target
+  arrives in the same read as its report-in.
 - A blind that ignores all three is logged as a warning naming it (Settings → System → Logs)
   and fires a `norman_command_failed` event, which an automation can turn into a notification.
   It is not raised in Repairs: one command going unanswered is not something you have to fix,

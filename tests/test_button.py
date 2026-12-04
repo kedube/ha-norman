@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from unittest.mock import patch
 
 from homeassistant.components.button import DOMAIN as BUTTON_DOMAIN
@@ -24,7 +25,7 @@ from custom_components.norman.const import (
 )
 from custom_components.norman.coordinator import NormanCoordinator
 
-from .conftest import FakeHub, enable_buttons
+from .conftest import FakeHub, enable_buttons, settle
 from .const import (
     UID_BEDROOM,
     UID_LIVING,
@@ -666,6 +667,49 @@ async def test_preset_watchdog_is_not_fooled_when_the_hub_overwrites_its_target(
 
     assert len(_switches(fake_hub, UID_LIVING)) == MOVE_ATTEMPTS
     assert f"did not move after {MOVE_ATTEMPTS} attempts; giving up" in caplog.text
+
+
+async def test_a_preset_overridden_in_the_norman_app_is_not_sent_again(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    fake_hub: FakeHub,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Best privacy, stopped in the Norman app and raised back before the blind reports in.
+
+    The blind ended where it started, which read as a preset it never acted on, and the
+    watch sent Best privacy again: the shade went back down after the app had raised it.
+    The hub shows the app's target before the blind reports in, so the watch stands down.
+    """
+    caplog.set_level(logging.INFO, logger="custom_components.norman.moves")
+    coordinator: NormanCoordinator = init_integration.runtime_data
+    fake_hub.set_position(UID_LIVING, bottom=100, middle=100)
+    await coordinator.async_refresh()
+    orig = fake_hub._control
+
+    async def _hub(method, url, data):  # noqa: ANN001
+        body = json.loads(data) if isinstance(data, str | bytes) else data
+        if "Switch" in body:
+            # Stored on accept, as the preset's goal.
+            fake_hub.peripheral_status(UID_LIVING)["TargetBottomRailPosition"] = 0
+        return await orig(method, url, data)
+
+    with patch.object(fake_hub, "_control", _hub):
+        fake_hub.mock.clear_requests()
+        fake_hub._register()
+        await _press(hass, UID_LIVING, "best_privacy")
+        await settle(hass)
+        task = coordinator._move_watchers[UID_LIVING]
+        assert not task.done()
+
+        # Raised back to 100 in the app; the hub shows the app's target at once.
+        fake_hub.set_position(UID_LIVING, target_bottom=100)
+        await coordinator.async_refresh()
+        await asyncio.wait_for(task, 1)
+
+    assert len(_switches(fake_hub, UID_LIVING)) == 1
+    assert not [c for c in fake_hub.control_calls if "StatusRequest" in c]
+    assert "was given a new target by another controller" in caplog.text
 
 
 async def test_preset_watchdog_is_quiet_when_the_blind_arrives(

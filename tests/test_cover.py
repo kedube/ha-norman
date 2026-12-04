@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import timedelta
 import json
+import logging
 from typing import Any
 from unittest.mock import patch
 
@@ -809,6 +810,110 @@ async def test_a_resend_the_blind_acts_on_ends_the_chase(
 
     assert len(_moves(fake_hub, UID_LIVING)) == 2
     assert not events
+
+
+async def test_a_newer_command_from_the_norman_app_is_not_undone(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    fake_hub: FakeHub,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A blind sent back in the Norman app before it reports in stays where the app sent it.
+
+    The app's command goes to the hub without passing through Home Assistant, so nothing
+    ended the watch. Stopped partway and sent back to where it started, the blind then
+    reported in there, which read as a move that never arrived, and the watch sent it
+    again. The hub shows the app's target before the blind reports in, with the blind's
+    Timestamp unchanged, and the watch now stands down when it sees that.
+    """
+    caplog.set_level(logging.INFO, logger="custom_components.norman.moves")
+    coordinator: NormanCoordinator = init_integration.runtime_data
+    await _call(hass, COVER_DOMAIN, SERVICE_SET_COVER_POSITION, **{ATTR_POSITION: 10})
+    task = coordinator._move_watchers[UID_LIVING]
+
+    # The hub records the move's target.
+    fake_hub.set_position(UID_LIVING, target_bottom=10)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert not task.done()
+
+    # Sent back to 40 in the app, before the blind has reported in.
+    fake_hub.set_position(UID_LIVING, target_bottom=40)
+    await coordinator.async_refresh()
+    await asyncio.wait_for(task, 1)
+
+    assert len(_moves(fake_hub, UID_LIVING)) == 1
+    assert not _status_requests(fake_hub, UID_LIVING)
+    assert coordinator.commanded_rails(UID_LIVING) is None
+    assert "Living Drape was given a new target by another controller" in caplog.text
+
+
+async def test_a_blind_that_missed_the_move_is_still_chased_after_it_reports_in(
+    hass: HomeAssistant, init_integration: MockConfigEntry, fake_hub: FakeHub
+) -> None:
+    """A report-in at the old position moves the hub's target there, and is not a new command.
+
+    The hub records the move's target, and the blind, which never heard the move, reports
+    in where it was. The hub's target follows it there, as it would for a command from the
+    Norman app, but the blind's Timestamp moves too, so the move is still chased. A command
+    from the app that reaches the hub in the same read as the blind's report-in looks the
+    same, and is chased as well.
+    """
+    coordinator: NormanCoordinator = init_integration.runtime_data
+    await _call(hass, COVER_DOMAIN, SERVICE_SET_COVER_POSITION, **{ATTR_POSITION: 10})
+    task = coordinator._move_watchers[UID_LIVING]
+
+    fake_hub.set_position(UID_LIVING, target_bottom=10)
+    await coordinator.async_refresh()
+    _reports_in(fake_hub, UID_LIVING, 40)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert not task.done()
+
+    # Past the time a watch gives a blind to move, and then to report in.
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=MOVE_TIMEOUT + 1))
+    await settle(hass)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=MOVE_REPORT_WAIT + 1))
+    await settle(hass)
+
+    assert len(_status_requests(fake_hub, UID_LIVING)) == 1
+    assert len(_moves(fake_hub, UID_LIVING)) == 2, "sent again"
+    coordinator.async_cancel_move_watch(UID_LIVING)
+
+
+async def test_a_blind_without_a_timestamp_is_chased_when_its_target_changes(
+    hass: HomeAssistant, init_integration: MockConfigEntry, fake_hub: FakeHub
+) -> None:
+    """With no Timestamp, a report-in at the old position looks like a new command.
+
+    The bedroom shade's status carries no Timestamp. It misses the move and reports in where
+    it was, and the hub's target follows it back, exactly as a command from the Norman app
+    would move it. Nothing tells the two apart, so the move is chased as it always was.
+    """
+    coordinator: NormanCoordinator = init_integration.runtime_data
+    await hass.services.async_call(
+        COVER_DOMAIN,
+        SERVICE_SET_COVER_POSITION,
+        {ATTR_ENTITY_ID: cover_entity_id(hass, UID_BEDROOM), ATTR_POSITION: 100},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    task = coordinator._move_watchers[UID_BEDROOM]
+
+    fake_hub.set_position(UID_BEDROOM, target_bottom=100)
+    await coordinator.async_refresh()
+    fake_hub.set_position(UID_BEDROOM, bottom=0)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert not task.done()
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=MOVE_TIMEOUT + 1))
+    await settle(hass)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=MOVE_REPORT_WAIT + 1))
+    await settle(hass)
+
+    assert len(_moves(fake_hub, UID_BEDROOM)) == 2, "sent again"
+    coordinator.async_cancel_move_watch(UID_BEDROOM)
 
 
 async def test_stop_cancels_the_move_watchdog(
