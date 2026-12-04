@@ -25,7 +25,7 @@
   "requirements": [
     "getmac>=0.9.5"
   ],
-  "version": "1.01",
+  "version": "1.02",
   "zeroconf": [
     "_nien_made._tcp.local."
   ]

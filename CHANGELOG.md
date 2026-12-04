@@ -5,7 +5,7 @@ Notable changes for each tagged release. Versions correspond to git tags and to 
 **Unreleased** as part of each change; the release workflow rotates that section into a
 version heading and publishes it as the release's Highlights.
 
-## Unreleased
+## 1.02 — 2026-12-04
 
 - **A blind sent back in the Norman app stays there.** After a move or a preset from Home
   Assistant, the integration checks that the blind went, and sends the command again if it
